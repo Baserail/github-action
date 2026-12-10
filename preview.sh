@@ -128,17 +128,38 @@ case "$MODE" in
 
     # Connection string for the preview, if requested. Treated as a secret:
     # masked in logs and only exported via the database_url step output.
-    if [[ "$FETCH_CREDENTIALS" == "true" && -n "$preview_id" ]]; then
-      creds=/tmp/baserail-preview-credentials.json
-      code=$(api GET "/api/v1/databases/$preview_id/credentials" "$creds")
-      if [[ "$code" =~ ^2 ]]; then
-        db_url=$(jq -r '.uri // empty' "$creds")
-        db_password=$(jq -r '.password // empty' "$creds")
-        [[ -n "$db_url" ]] && echo "::add-mask::$db_url"
+    # The create response normally carries no credentials, so fetch them.
+    # A freshly created preview is still provisioning at first, so poll
+    # briefly. Note: a token limited to particular databases cannot read
+    # the preview's credentials (403) — it must also cover preview
+    # databases (e.g. an every-database token) for this output to fill.
+    if [[ "$FETCH_CREDENTIALS" == "true" ]]; then
+      db_url=$(jq -r '.uri // .database.uri // .credentials.uri // .database.credentials.uri // empty' "$resp")
+      db_password=$(jq -r '.password // .database.password // .credentials.password // .database.credentials.password // empty' "$resp")
+      if [[ -z "$db_url" && -n "$preview_id" ]]; then
+        creds=/tmp/baserail-preview-credentials.json
+        code=000
+        attempts="${BASERAIL_CREDENTIALS_ATTEMPTS:-12}"
+        for ((i = 1; i <= attempts; i++)); do
+          code=$(api GET "/api/v1/databases/$preview_id/credentials" "$creds")
+          if [[ "$code" =~ ^2 ]]; then
+            db_url=$(jq -r '.uri // empty' "$creds")
+            db_password=$(jq -r '.password // empty' "$creds")
+            break
+          fi
+          # 403 (token not authorised for this database) will not heal by
+          # waiting; anything else may just be provisioning. Don't retry 403.
+          if [[ "$code" == "403" || "$i" == "$attempts" ]]; then
+            echo "warning: could not fetch preview credentials (HTTP $code): $(cat "$creds")" >&2
+            break
+          fi
+          sleep 10
+        done
+      fi
+      if [[ -n "$db_url" ]]; then
+        echo "::add-mask::$db_url"
         [[ -n "$db_password" ]] && echo "::add-mask::$db_password"
         out database_url "$db_url"
-      else
-        echo "warning: could not fetch preview credentials (HTTP $code): $(cat "$creds")" >&2
       fi
     fi
     ;;

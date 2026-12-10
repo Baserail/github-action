@@ -54,10 +54,11 @@ spinning up databases.
 - Each create pushes expiry back (`expires-hours`, default 168h) and,
   with `allow-caller: true`, allow-lists the runner's IP on the preview.
 - With `fetch-credentials: true` (default) it then calls
-  `GET /api/v1/databases/{preview-id}/credentials` and exposes the
-  connection string as the **secret** `database-url` output (masked in
-  logs). Pass it to later steps via `env:` only — never echo it into
-  PR comments, artifacts or logs.
+  `GET /api/v1/databases/{preview-id}/credentials` (polling briefly
+  while the preview provisions) and exposes the connection string as
+  the **secret** `database-url` output (masked in logs). Pass it to
+  later steps via `env:` only — never echo it into PR comments,
+  artifacts or logs.
 - `delete` calls `DELETE …/previews/{key}` (verified against the live
   API); an already-deleted preview (404) is treated as success.
 - A summary table (preview id/name/host/port — no secrets) is written
@@ -71,11 +72,17 @@ See `action.yml`. In short: `api-token` + `database-id` required;
 `preview-id`, `preview-name`, `preview-host`, `preview-port`,
 `database-url` (secret).
 
-Use a least-privilege Baserail API token scoped to the source database,
-stored as a GitHub secret (**Account → API tokens** in the Baserail
-console; never paste it into code or chat). The token needs the
-**change** scope to create previews and the **manage** scope to delete
-them (otherwise the API returns `403 … doesn't have the change scope`).
+Use a least-privilege Baserail API token stored as a GitHub secret
+(**Account → API tokens** in the Baserail console; never paste it into
+code or chat). The token needs the **change** scope to create previews
+and the **manage** scope to delete them (otherwise the API returns
+`403 … doesn't have the change scope`). To also receive the preview's
+`database-url` output, the token must be authorised for the preview
+database itself (e.g. an every-database token): a token limited to the
+source database can create/delete the preview, but fetching its
+credentials returns `403 … this token is limited to particular
+databases, and this isn't one of them`, leaving `database-url` empty
+(the Action warns and polls briefly while a preview provisions).
 Preview copies are real databases (billed per plan until they
 expire/sleep) — keep `expires-hours` tight for PRs.
 
