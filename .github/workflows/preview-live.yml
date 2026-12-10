@@ -46,6 +46,9 @@ jobs:
           PREVIEW_HOST: ${{ steps.preview.outputs.preview-host }}
           PREVIEW_PORT: ${{ steps.preview.outputs.preview-port }}
           PREVIEW_KEY: ${{ steps.preview.outputs.preview-key }}
+          DATABASE_URL: ${{ steps.preview.outputs.database-url }}
         run: |
           echo "preview_key=$PREVIEW_KEY name=$PREVIEW_NAME host=$PREVIEW_HOST port=$PREVIEW_PORT"
           test -n "$PREVIEW_NAME" && test -n "$PREVIEW_HOST"
+          # The connection string itself is masked; assert it exists.
+          test -n "$DATABASE_URL" && echo "database_url output: present (masked)"
