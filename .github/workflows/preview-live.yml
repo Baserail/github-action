@@ -1,0 +1,51 @@
+name: preview-live-test
+
+# Manual live proof against a real Baserail database.
+# Requires repo secret BASERAIL_API_TOKEN and variable BASERAIL_DATABASE_ID
+# (create the token under Account -> API tokens in the Baserail console and
+# save it only in GitHub secrets — never in code or chat).
+# The preview defaults to a 1-hour expiry; the connection string is passed
+# via env and never printed.
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Create or delete the preview
+        type: choice
+        options: [create, delete]
+        default: create
+      preview_key:
+        description: Preview key (lowercase letters/digits/hyphens, ≤20)
+        type: string
+        default: preview-live
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Baserail preview (${{ inputs.mode }})
+        id: preview
+        uses: ./
+        with:
+          api-token: ${{ secrets.BASERAIL_API_TOKEN }}
+          database-id: ${{ vars.BASERAIL_DATABASE_ID }}
+          mode: ${{ inputs.mode }}
+          preview-key: ${{ inputs.preview_key }}
+          expires-hours: '1'
+
+      - name: Report (no secrets)
+        if: inputs.mode == 'create'
+        env:
+          PREVIEW_NAME: ${{ steps.preview.outputs.preview-name }}
+          PREVIEW_HOST: ${{ steps.preview.outputs.preview-host }}
+          PREVIEW_PORT: ${{ steps.preview.outputs.preview-port }}
+          PREVIEW_KEY: ${{ steps.preview.outputs.preview-key }}
+        run: |
+          echo "preview_key=$PREVIEW_KEY name=$PREVIEW_NAME host=$PREVIEW_HOST port=$PREVIEW_PORT"
+          test -n "$PREVIEW_NAME" && test -n "$PREVIEW_HOST"

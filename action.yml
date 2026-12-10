@@ -1,0 +1,88 @@
+name: Baserail preview database
+description: >-
+  Create or delete a Baserail preview copy (branch) of a PostgreSQL database
+  for a pull request. Idempotent: call it on every push to the PR; each call
+  pushes the expiry back. Optionally outputs the preview connection string.
+
+inputs:
+  api-token:
+    description: Baserail API token (use a secret; scope it to the source database)
+    required: true
+  database-id:
+    description: Source database id (UUID, from the Baserail console URL)
+    required: true
+  mode:
+    description: '"create" (default) or "delete" (call when the PR closes)'
+    required: false
+    default: create
+  preview-key:
+    description: >-
+      Preview key, lowercase letters/digits/hyphens up to 20 chars.
+      Defaults to pr-<pull request number>, or preview-<short sha> off-PR.
+    required: false
+    default: ''
+  expires-hours:
+    description: Delete the preview this many hours after the latest create call
+    required: false
+    default: '168'
+  plan:
+    description: Plan for a new preview database
+    required: false
+    default: dev
+  allow-caller:
+    description: Also allow-list the GitHub runner IP on the preview
+    required: false
+    default: 'true'
+  fetch-credentials:
+    description: Fetch the preview connection string into the database-url output
+    required: false
+    default: 'true'
+  api-base-url:
+    description: Baserail API base URL
+    required: false
+    default: https://app.baserail.dev
+
+outputs:
+  preview-key:
+    description: The preview key used (e.g. pr-142)
+    value: ${{ steps.preview.outputs.preview_key }}
+  preview-id:
+    description: Preview database id
+    value: ${{ steps.preview.outputs.preview_id }}
+  preview-name:
+    description: Preview database name
+    value: ${{ steps.preview.outputs.preview_name }}
+  preview-host:
+    description: Preview database host
+    value: ${{ steps.preview.outputs.preview_host }}
+  preview-port:
+    description: Preview database port
+    value: ${{ steps.preview.outputs.preview_port }}
+  database-url:
+    description: >-
+      Preview connection string (SECRET — masked in logs; only pass it to
+      later steps via env, never echo it to PR comments or artifacts)
+    value: ${{ steps.preview.outputs.database_url }}
+
+runs:
+  using: composite
+  steps:
+    - name: Baserail preview (${{ inputs.mode }})
+      id: preview
+      shell: bash
+      env:
+        BASERAIL_API_TOKEN: ${{ inputs.api-token }}
+        BASERAIL_DATABASE_ID: ${{ inputs.database-id }}
+        BASERAIL_API_BASE_URL: ${{ inputs.api-base-url }}
+        BASERAIL_MODE: ${{ inputs.mode }}
+        BASERAIL_PREVIEW_KEY: ${{ inputs.preview-key }}
+        BASERAIL_EXPIRES_HOURS: ${{ inputs.expires-hours }}
+        BASERAIL_PLAN: ${{ inputs.plan }}
+        BASERAIL_ALLOW_CALLER: ${{ inputs.allow-caller }}
+        BASERAIL_FETCH_CREDENTIALS: ${{ inputs.fetch-credentials }}
+        BASERAIL_PR_NUMBER: ${{ github.event.pull_request.number }}
+        BASERAIL_PR_URL: ${{ github.event.pull_request.html_url }}
+        BASERAIL_BRANCH: ${{ github.head_ref || github.ref_name }}
+        BASERAIL_COMMIT: ${{ github.sha }}
+        BASERAIL_REPO: ${{ github.repository }}
+      run: bash "$GITHUB_ACTION_PATH/preview.sh"
