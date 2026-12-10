@@ -6,7 +6,10 @@ description: >-
 
 inputs:
   api-token:
-    description: Baserail API token (use a secret; scope it to the source database)
+    description: >-
+      Baserail API token (use a secret; scope it to the source database).
+      Creating a preview requires the change scope; deleting one requires
+      manage — a token without them fails with HTTP 403.
     required: true
   database-id:
     description: Source database id (UUID, from the Baserail console URL)

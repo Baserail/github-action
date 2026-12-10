@@ -73,9 +73,11 @@ See `action.yml`. In short: `api-token` + `database-id` required;
 
 Use a least-privilege Baserail API token scoped to the source database,
 stored as a GitHub secret (**Account → API tokens** in the Baserail
-console; never paste it into code or chat). Preview copies are real
-databases (billed per plan until they expire/sleep) — keep
-`expires-hours` tight for PRs.
+console; never paste it into code or chat). The token needs the
+**change** scope to create previews and the **manage** scope to delete
+them (otherwise the API returns `403 … doesn't have the change scope`).
+Preview copies are real databases (billed per plan until they
+expire/sleep) — keep `expires-hours` tight for PRs.
 
 ## Tests
 
