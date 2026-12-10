@@ -128,20 +128,22 @@ case "$MODE" in
 
     # Connection string for the preview, if requested. Treated as a secret:
     # masked in logs and only exported via the database_url step output.
-    # The create response normally carries no credentials, so fetch them.
+    # The create response normally carries no credentials, so fetch them
+    # through the SOURCE database's preview-credentials endpoint (the one
+    # brctl uses): a token scoped to the source database is authorised
+    # there, whereas GET /databases/{preview-id}/credentials 403s for
+    # source-limited tokens ("limited to particular databases").
     # A freshly created preview is still provisioning at first, so poll
-    # briefly. Note: a token limited to particular databases cannot read
-    # the preview's credentials (403) — it must also cover preview
-    # databases (e.g. an every-database token) for this output to fill.
+    # briefly. The token also needs the data scope for this endpoint.
     if [[ "$FETCH_CREDENTIALS" == "true" ]]; then
       db_url=$(jq -r '.uri // .database.uri // .credentials.uri // .database.credentials.uri // empty' "$resp")
       db_password=$(jq -r '.password // .database.password // .credentials.password // .database.credentials.password // empty' "$resp")
-      if [[ -z "$db_url" && -n "$preview_id" ]]; then
+      if [[ -z "$db_url" ]]; then
         creds=/tmp/baserail-preview-credentials.json
         code=000
         attempts="${BASERAIL_CREDENTIALS_ATTEMPTS:-12}"
         for ((i = 1; i <= attempts; i++)); do
-          code=$(api GET "/api/v1/databases/$preview_id/credentials" "$creds")
+          code=$(api GET "/api/v1/databases/$BASERAIL_DATABASE_ID/previews/$KEY/credentials" "$creds")
           if [[ "$code" =~ ^2 ]]; then
             db_url=$(jq -r '.uri // empty' "$creds")
             db_password=$(jq -r '.password // empty' "$creds")

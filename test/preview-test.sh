@@ -61,7 +61,7 @@ grep -q '"expiresInHours":72' "$CURL_LOG"
 if grep -q 'prUrl' "$CURL_LOG"; then
   echo "FAIL: empty prUrl must be omitted from the request body" >&2; exit 1
 fi
-grep -q 'GET https://app.baserail.dev/api/v1/databases/22222222-2222-2222-2222-222222222222/credentials' "$CURL_LOG"
+grep -q 'GET https://app.baserail.dev/api/v1/databases/db-123/previews/pr-7/credentials' "$CURL_LOG"
 grep -q '::add-mask::postgresql://app:testpw@' "$TMP/create.log"
 grep -q 'Baserail preview' "$SUM"
 grep -q 'pr-7' "$SUM"
