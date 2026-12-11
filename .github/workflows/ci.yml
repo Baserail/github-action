@@ -17,8 +17,9 @@ jobs:
         run: |
           bash -n preview.sh
           bash test/preview-test.sh
+          bash test/preview-environment-test.sh
 
       - name: ShellCheck
         run: |
           command -v shellcheck >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck; }
-          shellcheck preview.sh test/preview-test.sh
+          shellcheck preview.sh test/preview-test.sh test/preview-environment-test.sh

@@ -1,51 +1,111 @@
-name: Baserail preview database
+name: Baserail preview
 description: >-
-  Create or delete a Baserail preview copy (branch) of a PostgreSQL database
-  for a pull request. Idempotent: call it on every push to the PR; each call
-  pushes the expiry back. Optionally outputs the preview connection string.
+  Create or delete a Baserail pull-request preview for a pull request.
+  Two targets: a preview database (a copy of one database, the default)
+  or — with target: environment — a full preview environment (an
+  ephemeral environment with a deployment built from the PR head).
+  Both are idempotent: call create on every push, delete when the PR
+  closes.
 
 inputs:
   api-token:
     description: >-
-      Baserail API token (use a secret; limit it to the source database).
-      Creating and deleting a preview require the change scope; fetching
-      the connection string also requires data — a token without them
-      fails with HTTP 403.
+      Baserail API token (use a secret). For target database it may be
+      limited to the source database (needs change, and data to fetch
+      the connection string). For target environment it needs the
+      change scope and must NOT be database-limited (a team token, or
+      one limited to the project); view-only fails with HTTP 403.
     required: true
+  target:
+    description: >-
+      '"database"' (default: a preview copy of database-id, as before)
+      or '"environment"': a full PR preview environment in team-slug /
+      project-id|project-slug, cloned from deployment-id when given,
+      else from the deployment built from this repo.
+    required: false
+    default: database
   database-id:
-    description: Source database id (UUID, from the Baserail console URL)
-    required: true
+    description: >-
+      Source database id (UUID, from the Baserail console URL).
+      Required for target: database; ignored for target: environment.
+    required: false
+    default: ''
+  team-slug:
+    description: >-
+      Baserail team slug. Required for target: environment (the team
+      in the API path).
+    required: false
+    default: ''
+  project-id:
+    description: >-
+      Project UUID in the team. For target: environment, give this or
+      project-slug (a slug is resolved via the projects list).
+    required: false
+    default: ''
+  project-slug:
+    description: >-
+      Project slug; resolved to its id via GET .../projects when
+      project-id is absent. For target: environment.
+    required: false
+    default: ''
+  deployment-id:
+    description: >-
+      Source deployment UUID to clone for a preview environment
+      (target: environment, create only; absent: the source is found
+      server-side from this repo). On delete with no PR number in
+      context, the preview deployment's id (the deployment-id output
+      of the create call) instead.
+    required: false
+    default: ''
   mode:
-    description: '"create" (default) or "delete" (call when the PR closes)'
+    description: >-
+      '"create"' (default) or '"delete"' (call when the PR closes).
+      The aliases '"preview-environment"' and
+      '"preview-environment-delete"' also select target: environment
+      with create/delete.
     required: false
     default: create
+  comment-on-pr:
+    description: >-
+      Target environment: post or update the one marked Baserail PR
+      comment (via gh, same marker as the App webhook) with the
+      preview address. Set 'false' to skip commenting.
+    required: false
+    default: 'true'
+  github-token:
+    description: >-
+      Token gh uses for the PR comment (target environment). Empty:
+      the workflow's github.token.
+    required: false
+    default: ''
   preview-key:
     description: >-
       Preview key, lowercase letters/digits/hyphens up to 20 chars.
       Defaults to pr-<pull request number>, or preview-<short sha> off-PR.
+      Target database only; preview environments are keyed by PR number.
     required: false
     default: ''
   expires-hours:
-    description: Delete the preview this many hours after the latest create call (1–2160)
+    description: Delete the preview this many hours after the latest create call (1–2160). Target database only.
     required: false
     default: '168'
   plan:
-    description: Plan for a new preview database
+    description: Plan for a new preview database. Target database only.
     required: false
     default: dev
   allow-caller:
-    description: Also allow-list the GitHub runner IP on the preview
+    description: Also allow-list the GitHub runner IP on the preview. Target database only.
     required: false
     default: 'true'
   fetch-credentials:
-    description: Fetch the preview connection string into the database-url output
+    description: Fetch the preview connection string into the database-url output. Target database only.
     required: false
     default: 'true'
   credentials-timeout-seconds:
     description: >-
       How long to wait for a fresh preview to finish provisioning before
       giving up on its connection string (the API answers 409 meanwhile).
-      Only used when fetch-credentials is true.
+      Only used when fetch-credentials is true. Target database only.
     required: false
     default: '600'
   api-base-url:
@@ -55,37 +115,69 @@ inputs:
 
 outputs:
   preview-key:
-    description: The preview key used (e.g. pr-142)
+    description: The preview key used (e.g. pr-142); for environments, pr-<number>
     value: ${{ steps.preview.outputs.preview_key }}
   preview-id:
-    description: Preview database id
+    description: Preview database id (target database)
     value: ${{ steps.preview.outputs.preview_id }}
   preview-name:
-    description: Preview database name
+    description: Preview database name (target database)
     value: ${{ steps.preview.outputs.preview_name }}
   preview-host:
-    description: Preview database host
+    description: Preview database host (target database)
     value: ${{ steps.preview.outputs.preview_host }}
   preview-port:
-    description: Preview database port
+    description: Preview database port (target database)
     value: ${{ steps.preview.outputs.preview_port }}
   database-url:
     description: >-
       Preview connection string (SECRET — masked in logs; only pass it to
-      later steps via env, never echo it to PR comments or artifacts)
+      later steps via env, never echo it to PR comments or artifacts).
+      Target database only.
     value: ${{ steps.preview.outputs.database_url }}
+  preview-url:
+    description: >-
+      Preview environment's deployed address (target environment,
+      create). Empty until the deployment has a public address (for
+      example a worker or internal-only deployment).
+    value: ${{ steps.preview.outputs.preview_url }}
+  deployment-url:
+    description: Alias of preview-url (target environment, create)
+    value: ${{ steps.preview.outputs.deployment_url }}
+  environment-id:
+    description: Preview environment id (target environment, create)
+    value: ${{ steps.preview.outputs.environment_id }}
+  environment-slug:
+    description: Preview environment slug, like pr-142 (target environment, create)
+    value: ${{ steps.preview.outputs.environment_slug }}
+  deployment-id:
+    description: >-
+      The preview deployment's id (target environment, create) — not
+      the source deployment-id input. Pass it back on delete only when
+      no PR number is in context.
+    value: ${{ steps.preview.outputs.deployment_id }}
+  build-id:
+    description: Build queued by this call (target environment, create)
+    value: ${{ steps.preview.outputs.build_id }}
 
 runs:
   using: composite
   steps:
-    - name: Baserail preview (${{ inputs.mode }})
+    - name: Baserail preview (${{ inputs.target }} ${{ inputs.mode }})
       id: preview
       shell: bash
       env:
         BASERAIL_API_TOKEN: ${{ inputs.api-token }}
+        BASERAIL_TARGET: ${{ inputs.target }}
         BASERAIL_DATABASE_ID: ${{ inputs.database-id }}
+        BASERAIL_TEAM_SLUG: ${{ inputs.team-slug }}
+        BASERAIL_PROJECT_ID: ${{ inputs.project-id }}
+        BASERAIL_PROJECT_SLUG: ${{ inputs.project-slug }}
+        BASERAIL_DEPLOYMENT_ID: ${{ inputs.deployment-id }}
         BASERAIL_API_BASE_URL: ${{ inputs.api-base-url }}
         BASERAIL_MODE: ${{ inputs.mode }}
+        BASERAIL_COMMENT_ON_PR: ${{ inputs.comment-on-pr }}
+        GH_TOKEN: ${{ inputs.github-token || github.token }}
         BASERAIL_PREVIEW_KEY: ${{ inputs.preview-key }}
         BASERAIL_EXPIRES_HOURS: ${{ inputs.expires-hours }}
         BASERAIL_PLAN: ${{ inputs.plan }}
