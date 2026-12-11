@@ -14,8 +14,15 @@ EXPIRES_HOURS="${BASERAIL_EXPIRES_HOURS:-168}"
 PLAN="${BASERAIL_PLAN:-dev}"
 ALLOW_CALLER="${BASERAIL_ALLOW_CALLER:-true}"
 FETCH_CREDENTIALS="${BASERAIL_FETCH_CREDENTIALS:-true}"
+# Seconds to poll the credentials endpoint while a fresh preview provisions
+# (it answers 409 until the copy is ready or asleep); a fresh copy takes a
+# few minutes. BASERAIL_CREDENTIALS_POLL_SECONDS is an internal test knob.
+CREDENTIALS_TIMEOUT="${BASERAIL_CREDENTIALS_TIMEOUT:-600}"
+CREDENTIALS_POLL="${BASERAIL_CREDENTIALS_POLL_SECONDS:-10}"
 
 # Preview key: pr-<number> on pull requests, preview-<short sha> otherwise.
+# The API's rule: 1-20 chars, lowercase letters/digits/hyphens, starting and
+# ending with a letter or digit.
 KEY="${BASERAIL_PREVIEW_KEY:-}"
 if [[ -z "$KEY" ]]; then
   if [[ -n "${BASERAIL_PR_NUMBER:-}" ]]; then
@@ -24,8 +31,19 @@ if [[ -z "$KEY" ]]; then
     KEY="preview-${BASERAIL_COMMIT:0:7}"
   fi
 fi
-if [[ ! "$KEY" =~ ^[a-z0-9-]{1,20}$ ]]; then
-  echo "error: preview key '$KEY' must be 1-20 chars of [a-z0-9-]" >&2
+if [[ ! "$KEY" =~ ^[a-z0-9]([a-z0-9-]{0,18}[a-z0-9])?$ ]]; then
+  echo "error: preview key '$KEY' must be 1-20 chars of [a-z0-9-], starting and ending with a letter or digit" >&2
+  exit 1
+fi
+
+# The API accepts expiresInHours 0 (meaning its 168h default) to 2160 (90d);
+# require an explicit value in range so a typo fails here, not as a jq error.
+if ! [[ "$EXPIRES_HOURS" =~ ^[0-9]+$ ]] || (( EXPIRES_HOURS < 1 || EXPIRES_HOURS > 2160 )); then
+  echo "error: expires-hours must be a whole number between 1 and 2160 (90 days), got '$EXPIRES_HOURS'" >&2
+  exit 1
+fi
+if ! [[ "$CREDENTIALS_TIMEOUT" =~ ^[0-9]+$ ]]; then
+  echo "error: credentials-timeout-seconds must be a whole number of seconds, got '$CREDENTIALS_TIMEOUT'" >&2
   exit 1
 fi
 
@@ -93,26 +111,36 @@ case "$MODE" in
       exit 1
     fi
 
-    # The PUT response shape has varied (flat preview vs nested database);
-    # fall back to GETting the preview if no id is visible.
-    preview_id=$(jq -r '.id // .preview.id // .database.id // .databaseId // .preview.databaseId // empty' "$resp")
+    # The PUT response is the preview object: the database it made (or found)
+    # nested under .database, plus .created (true only when this call made
+    # it). Parse exactly that shape and fail loudly if it ever changes,
+    # rather than exporting empty outputs.
+    preview_id=$(jq -r '.database.id // empty' "$resp")
     if [[ -z "$preview_id" ]]; then
-      code=$(api GET "/api/v1/databases/$BASERAIL_DATABASE_ID/previews/$KEY" "$resp")
-      [[ "$code" =~ ^2 ]] || { echo "error: get preview failed (HTTP $code): $(cat "$resp")" >&2; exit 1; }
-      preview_id=$(jq -r '.id // .preview.id // .database.id // .databaseId // .preview.databaseId // empty' "$resp")
+      echo "error: create preview response carried no database id (HTTP $code): $(cat "$resp")" >&2
+      exit 1
     fi
-    field() { jq -r --arg k "$1" \
-      '(.[$k] // .preview[$k] // .database[$k] // empty) | tostring' "$resp" | head -n1; }
-    preview_name=$(field name)
-    preview_host=$(field host)
-    preview_port=$(field port)
+    preview_name=$(jq -r '.database.name // empty' "$resp")
+    preview_host=$(jq -r '.database.host // empty' "$resp")
+    preview_port=$(jq -r '.database.port // empty' "$resp")
+    preview_status=$(jq -r '.database.status // empty' "$resp")
+    if [[ "$preview_status" == "failed" ]]; then
+      echo "error: preview '$KEY' failed to start: $(jq -r '(.database.statusMessage // "") | if . == "" then "no detail given" else . end' "$resp")" >&2
+      exit 1
+    fi
+    # (jq's // treats false as empty, so .created needs the null check.)
+    case "$(jq -r '.created | if . == null then empty else tostring end' "$resp")" in
+      true) created_word="created" ;;
+      false) created_word="already existed" ;;
+      *) created_word="upserted" ;;
+    esac
 
     out preview_key "$KEY"
     out preview_id "$preview_id"
     out preview_name "$preview_name"
     out preview_host "$preview_host"
     out preview_port "$preview_port"
-    echo "Baserail preview '$KEY' ready: id=$preview_id name=$preview_name host=$preview_host port=$preview_port"
+    echo "Baserail preview '$KEY' $created_word: id=$preview_id name=$preview_name host=$preview_host port=$preview_port status=${preview_status:-unknown}"
 
     if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
       {
@@ -128,41 +156,47 @@ case "$MODE" in
 
     # Connection string for the preview, if requested. Treated as a secret:
     # masked in logs and only exported via the database_url step output.
-    # The create response normally carries no credentials, so fetch them
-    # through the SOURCE database's preview-credentials endpoint (the one
-    # brctl uses): a token scoped to the source database is authorised
-    # there, whereas GET /databases/{preview-id}/credentials 403s for
-    # source-limited tokens ("limited to particular databases").
-    # A freshly created preview is still provisioning at first, so poll
-    # briefly. The token also needs the data scope for this endpoint.
+    # The create response carries no credentials, so fetch them through the
+    # SOURCE database's preview-credentials endpoint (the one brctl uses):
+    # a token scoped to the source database is authorised there, whereas
+    # GET /databases/{preview-id}/credentials 403s for source-limited tokens
+    # ("limited to particular databases"). The token also needs the data
+    # scope for this endpoint.
+    #
+    # A freshly created preview is still provisioning at first and the API
+    # answers 409 until it is ready (or asleep), so poll until
+    # CREDENTIALS_TIMEOUT. If the connection string was asked for and never
+    # arrives, fail the step: silently exporting an empty database-url
+    # would send the job on to fail later, far from the cause. A 403 (the
+    # token lacks the data scope, or cannot reach the source database)
+    # will not heal by waiting, so stop polling at once — but still fail.
     if [[ "$FETCH_CREDENTIALS" == "true" ]]; then
-      db_url=$(jq -r '.uri // .database.uri // .credentials.uri // .database.credentials.uri // empty' "$resp")
-      db_password=$(jq -r '.password // .database.password // .credentials.password // .database.credentials.password // empty' "$resp")
+      creds=/tmp/baserail-preview-credentials.json
+      db_url=""; db_password=""; code=000
+      deadline=$(( $(date +%s) + CREDENTIALS_TIMEOUT ))
+      while true; do
+        code=$(api GET "/api/v1/databases/$BASERAIL_DATABASE_ID/previews/$KEY/credentials" "$creds") || code=000
+        if [[ "$code" =~ ^2 ]]; then
+          db_url=$(jq -r '.uri // empty' "$creds")
+          db_password=$(jq -r '.password // empty' "$creds")
+          break
+        fi
+        if [[ "$code" == "403" ]] || (( $(date +%s) >= deadline )); then
+          break
+        fi
+        sleep "$CREDENTIALS_POLL"
+      done
       if [[ -z "$db_url" ]]; then
-        creds=/tmp/baserail-preview-credentials.json
-        code=000
-        attempts="${BASERAIL_CREDENTIALS_ATTEMPTS:-12}"
-        for ((i = 1; i <= attempts; i++)); do
-          code=$(api GET "/api/v1/databases/$BASERAIL_DATABASE_ID/previews/$KEY/credentials" "$creds")
-          if [[ "$code" =~ ^2 ]]; then
-            db_url=$(jq -r '.uri // empty' "$creds")
-            db_password=$(jq -r '.password // empty' "$creds")
-            break
-          fi
-          # 403 (token not authorised for this database) will not heal by
-          # waiting; anything else may just be provisioning. Don't retry 403.
-          if [[ "$code" == "403" || "$i" == "$attempts" ]]; then
-            echo "warning: could not fetch preview credentials (HTTP $code): $(cat "$creds")" >&2
-            break
-          fi
-          sleep 10
-        done
+        if [[ "$code" == "403" ]]; then
+          echo "error: could not fetch preview credentials (HTTP 403): $(cat "$creds") — the token needs the data scope and must be able to reach the source database" >&2
+        else
+          echo "error: preview '$KEY' was not ready after ${CREDENTIALS_TIMEOUT}s (last credentials response HTTP $code): $(cat "$creds") — re-run once it has finished provisioning" >&2
+        fi
+        exit 1
       fi
-      if [[ -n "$db_url" ]]; then
-        echo "::add-mask::$db_url"
-        [[ -n "$db_password" ]] && echo "::add-mask::$db_password"
-        out database_url "$db_url"
-      fi
+      echo "::add-mask::$db_url"
+      [[ -n "$db_password" ]] && echo "::add-mask::$db_password"
+      out database_url "$db_url"
     fi
     ;;
   *)

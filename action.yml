@@ -7,9 +7,10 @@ description: >-
 inputs:
   api-token:
     description: >-
-      Baserail API token (use a secret; scope it to the source database).
-      Creating a preview requires the change scope; deleting one requires
-      manage — a token without them fails with HTTP 403.
+      Baserail API token (use a secret; limit it to the source database).
+      Creating and deleting a preview require the change scope; fetching
+      the connection string also requires data — a token without them
+      fails with HTTP 403.
     required: true
   database-id:
     description: Source database id (UUID, from the Baserail console URL)
@@ -25,7 +26,7 @@ inputs:
     required: false
     default: ''
   expires-hours:
-    description: Delete the preview this many hours after the latest create call
+    description: Delete the preview this many hours after the latest create call (1–2160)
     required: false
     default: '168'
   plan:
@@ -40,6 +41,13 @@ inputs:
     description: Fetch the preview connection string into the database-url output
     required: false
     default: 'true'
+  credentials-timeout-seconds:
+    description: >-
+      How long to wait for a fresh preview to finish provisioning before
+      giving up on its connection string (the API answers 409 meanwhile).
+      Only used when fetch-credentials is true.
+    required: false
+    default: '600'
   api-base-url:
     description: Baserail API base URL
     required: false
@@ -83,9 +91,10 @@ runs:
         BASERAIL_PLAN: ${{ inputs.plan }}
         BASERAIL_ALLOW_CALLER: ${{ inputs.allow-caller }}
         BASERAIL_FETCH_CREDENTIALS: ${{ inputs.fetch-credentials }}
+        BASERAIL_CREDENTIALS_TIMEOUT: ${{ inputs.credentials-timeout-seconds }}
         BASERAIL_PR_NUMBER: ${{ github.event.pull_request.number }}
         BASERAIL_PR_URL: ${{ github.event.pull_request.html_url }}
         BASERAIL_BRANCH: ${{ github.head_ref || github.ref_name }}
-        BASERAIL_COMMIT: ${{ github.sha }}
+        BASERAIL_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
         BASERAIL_REPO: ${{ github.repository }}
       run: bash "$GITHUB_ACTION_PATH/preview.sh"
